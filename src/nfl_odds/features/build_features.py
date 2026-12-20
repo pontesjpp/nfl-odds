@@ -365,7 +365,8 @@ def build_player_features(
         df = df.with_columns([
             pl.col("surface").str.to_lowercase().str.contains("turf|astroturf|fieldturf").alias("is_turf").cast(pl.Float64).fill_null(0.0),
             (pl.col("days_rest") < 6).cast(pl.Float64).alias("is_short_week"),
-            pl.col("temp").alias("weather_temp"),
+            pl.col("temp").fill_null(70.0).alias("weather_temp"),
+            pl.col("wind").fill_null(0.0).alias("wind"),
             pl.lit(0.0).alias("precipitation_pct") # Placeholder since it's not in df_sched
         ])
         

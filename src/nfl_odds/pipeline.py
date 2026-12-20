@@ -125,12 +125,14 @@ def run_pipeline(live=False, week=4):
                 "light_box_pct_avg_3", "avg_box_count_avg_3",
                 "def_rush_epa_avg_5", "def_run_stop_rate_avg_5",
                 "offense_pct_ewm_3", "rz_carry_share_ewm_3", "carry_share_ewm_3", "carry_share_shrunk_season_avg",
-                "committee_entropy_avg_3", "implied_spread", "is_turf", "weather_temp", "precipitation_pct",
-                "light_box_x_def_rush_epa", "implied_spread_x_rz_carry_share", "carry_share_x_backup_injury",
+                "committee_entropy_avg_3", "implied_spread", "is_turf", "weather_temp",
+                "light_box_x_def_rush_epa", "implied_spread_x_rz_carry_share",
                 "team_plays_per_game_avg_5", "opp_plays_per_game_avg_5", "proe_avg_5", "neutral_script_pass_rate_avg_5",
                 "role_stability_score"
             ],
-            "positions": ["RB", "WR", "QB"]
+            "positions": ["RB", "WR", "QB"],
+            "active_col": "carries_avg_5",
+            "active_min": 2.0
         },
         "receiving_yards": {
             "features": [
@@ -148,11 +150,13 @@ def run_pipeline(live=False, week=4):
                 "receiving_adot_avg_5", "receiving_adot_season_avg",
                 "offense_pct_avg_5", "red_zone_targets_avg_5", "rz_efficiency_offense_avg_5",
                 "spread_line", "def_pass_epa_allowed_avg_5", "team_qb_epa_per_dropback_avg_5",
-                "wopr_x_implied_total", "target_share_x_redistribution", "rz_targets_x_rz_efficiency",
+                "wopr_x_implied_total", "rz_targets_x_rz_efficiency",
                 "team_plays_per_game_avg_5", "opp_plays_per_game_avg_5", "proe_avg_5", "neutral_script_pass_rate_avg_5",
                 "role_stability_score"
             ],
-            "positions": ["WR", "TE", "RB"]
+            "positions": ["WR", "TE", "RB"],
+            "active_col": "targets_avg_5",
+            "active_min": 1.5
         },
         "passing_yards": {
             "features": [
@@ -171,7 +175,9 @@ def run_pipeline(live=False, week=4):
                 "team_plays_per_game_avg_5", "opp_plays_per_game_avg_5", "proe_avg_5", "neutral_script_pass_rate_avg_5",
                 "role_stability_score"
             ],
-            "positions": ["QB"]
+            "positions": ["QB"],
+            "active_col": "attempts_avg_5",
+            "active_min": 10.0
         }
     }
     
@@ -198,15 +204,30 @@ def run_pipeline(live=False, week=4):
         import numpy as np
         from nfl_odds.models.calibration import ProbabilityCalibrator
 
-        pre_season_train = df_features.filter(pl.col("season") < latest_season).filter(pl.col("position").is_in(config["positions"]))
-        oos_current_season = df_features.filter(
-            (pl.col("season") == latest_season) & (pl.col("week") < week) & pl.col(market).is_not_null()
-        ).filter(pl.col("position").is_in(config["positions"]))
+        active_col = config.get("active_col")
+        active_min = config.get("active_min", 0.0)
+        active_expr = (
+            pl.col(active_col).is_not_null() & (pl.col(active_col) >= active_min)
+            if active_col and active_col in df_features.columns
+            else pl.lit(True)
+        )
+
+        pre_season_train = (
+            df_features.filter(pl.col("season") < latest_season)
+            .filter(pl.col("position").is_in(config["positions"]))
+            .filter(active_expr)
+        )
+        oos_current_season = (
+            df_features.filter(
+                (pl.col("season") == latest_season) & (pl.col("week") < week) & pl.col(market).is_not_null()
+            )
+            .filter(pl.col("position").is_in(config["positions"]))
+        )
 
         # Fit strictly out-of-sample dual-side calibrator on completed current-season weeks when enough data exists
         cal_path = f"data/{market}_calibrator.joblib"
         calibrator = None
-        if len(oos_current_season) >= 200 and len(pre_season_train) > 0:
+        if len(oos_current_season) >= 150 and len(pre_season_train) > 0:
             pre_seasons = pre_season_train.select("season").to_series().to_numpy()
             pre_weights = np.where(
                 pre_seasons == 2025, 1.0,
@@ -218,9 +239,9 @@ def run_pipeline(live=False, week=4):
 
             min_line = 20.0 if market == "passing_yards" else 5.0
             line_col = f"{market}_avg_5"
-            sub_cal = oos_current_season.drop_nulls(subset=config["features"] + [market])
+            sub_cal = oos_current_season.filter(pl.col(market).is_not_null())
             if line_col in sub_cal.columns:
-                sub_cal = sub_cal.filter(pl.col(line_col) > min_line)
+                sub_cal = sub_cal.filter(pl.col(line_col).is_not_null() & (pl.col(line_col) > min_line))
                 base_lines = sub_cal[line_col].to_numpy()
             else:
                 preds = cal_model.predict_distribution(sub_cal)
@@ -230,7 +251,7 @@ def run_pipeline(live=False, week=4):
                 p_o_all, y_o_all, p_u_all, y_u_all = [], [], [], []
                 for mult in [0.85, 0.95, 1.0, 1.05, 1.15]:
                     cal_lines = np.round(base_lines * mult * 2) / 2.0
-                    raw_po, raw_pu = cal_model.probability_both_sides(sub_cal, cal_lines, distribution="lognormal", calibrate=False)
+                    raw_po, raw_pu = cal_model.probability_both_sides(sub_cal, cal_lines, distribution="linear", calibrate=False)
                     act_o = (sub_cal[market].to_numpy() > cal_lines).astype(float)
                     p_o_all.extend(raw_po)
                     y_o_all.extend(act_o)
@@ -250,10 +271,14 @@ def run_pipeline(live=False, week=4):
             calibrator = ProbabilityCalibrator.load(cal_path)
 
         # Train final production model including completed current-season weeks (1..week-1)
-        train_df = df_features.filter(
-            (pl.col("season") < latest_season) |
-            ((pl.col("season") == latest_season) & (pl.col("week") < week) & pl.col(market).is_not_null())
-        ).filter(pl.col("position").is_in(config["positions"]))
+        train_df = (
+            df_features.filter(
+                (pl.col("season") < latest_season) |
+                ((pl.col("season") == latest_season) & (pl.col("week") < week) & pl.col(market).is_not_null())
+            )
+            .filter(pl.col("position").is_in(config["positions"]))
+            .filter(active_expr)
+        )
         test_df = df_test_base.filter(pl.col("position").is_in(config["positions"]))
 
         # Apply time-decay sample weights: 2026: 1.0, 2025: 0.90, 2024: 0.80, 2023: 0.70, 2022: 0.60
@@ -274,7 +299,7 @@ def run_pipeline(live=False, week=4):
         model.save(f"data/{market}_model_tmp.joblib")
         os.replace(f"data/{market}_model_tmp.joblib", f"data/{market}_model.joblib")
             
-        test_df_clean = test_df.drop_nulls(subset=config["features"])
+        test_df_clean = test_df
         
         # In live betting evaluation, evaluate each player with their latest available feature vector
         if "is_latest" in test_df_clean.columns:
@@ -286,7 +311,7 @@ def run_pipeline(live=False, week=4):
             
         if len(test_eval) > 0:
             lines = test_eval["line"].to_numpy()
-            probs_over, probs_under = model.probability_both_sides(test_eval, lines, distribution="lognormal", calibrate=True)
+            probs_over, probs_under = model.probability_both_sides(test_eval, lines, distribution="linear", calibrate=True)
             
             df_eval_with_odds = test_eval.select(["player_name", "team", "season", "week", "market", "line", "odds", "side", "espn_id"])
             results = analyze_opportunities(df_eval_with_odds, probs_over, probs_under)

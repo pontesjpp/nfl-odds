@@ -711,13 +711,13 @@
     "player_name": "Rhamondre Stevenson",
     "team": "NE",
     "espn_id": 4569173,
-    "headline": "Stevenson's workload against the Jets on Sunday will depend on whether TreVeyon Henderson (ankle) is cleared to play, Evan Lazaar of the Patriots' official site reports.",
-    "story": "Henderson was expected to miss multiple weeks due to a high-ankle sprain that he sustained against the Raiders in Week 5. However, the second-year running back was able to practice in a limited capacity in all three Week 6 practices, which was enough for him to draw the questionable tag for Sunday's AFC East showdown. If he's ruled out, then Stevenson would be the Patriots' clear RB1 and take on a sizable workload, with Corey Kiner serving in a rotational role.",
-    "published": "Fri Oct 16 17:00:04 PDT 2026",
+    "headline": "Stevenson (knee) was a full participant in Saturday's practice and does not have an injury designation for Monday's game against Kansas City, Matt McMullen of the Chiefs&#39; official site reports.",
+    "story": "Stevenson's practice reps were limited Thursday and Friday due to a knee injury, but his full session Saturday was enough for him to avoid an injury tag ahead of Monday night's game. He's operated as the Patriots' RB1 for most of the season, although his usage could take a hit if TreVeyon Henderson (illness) is activated from injured reserve ahead of Monday's contest.",
+    "published": "Sat Dec 19 12:06:37 PST 2026",
     "injuries": [],
     "practice_status": null,
     "has_raw_news": true,
-    "_cached_at": 1792275370.341247
+    "_cached_at": 1797788222.2169614
   },
   "3116365_Mark Andrews_BAL": {
     "player_name": "Mark Andrews",
@@ -2571,13 +2571,13 @@
     "player_name": "Noah Gray",
     "team": "KC",
     "espn_id": 4240472,
-    "headline": "Gray caught two of his three targets for 17 yards in the Chiefs' 30-27 win over the Raiders on Sunday.",
-    "story": "Gray was utilized at a similar rate to No. 1 TE Travis Kelce in the contest. The tight end once again contributed to blocking for Kenneth Walker in 12-personnel packages but has not logged a lot of attention in the Chiefs' passing offense this season.",
-    "published": "Mon Oct 05 19:30:17 PDT 2026",
+    "headline": "Gray caught both of his targets for 34 yards during Sunday's 30-20 loss to the Bengals.",
+    "story": "Gray was able to reel in multiple passes for the fourth straight game, but he hasn't exceeded 30 receiving yards in a contest since Week 7. The tight end is the clear No. 2 option at his position behind Travis Kelce on the Chiefs, and Gray hasn't reached the end zone in the team's last six games, greatly limiting his upside from a fantasy perspective.",
+    "published": "Mon Dec 14 18:35:36 PST 2026",
     "injuries": [],
     "practice_status": null,
     "has_raw_news": true,
-    "_cached_at": 1791504316.7431855
+    "_cached_at": 1797788222.3266907
   },
   "4379399_James Cook III_BUF": {
     "player_name": "James Cook III",
@@ -3550,5 +3550,17 @@
     "practice_status": null,
     "has_raw_news": true,
     "_cached_at": 1797787767.866318
+  },
+  "3911853_Adam Trautman_DEN": {
+    "player_name": "Adam Trautman",
+    "team": "DEN",
+    "espn_id": 3911853,
+    "headline": "Trautman caught all three of his targets for 29 yards during Sunday's 24-22 win over the Jets.",
+    "story": "Trautman was able to reel in a season-high three passes while exceeding 20 receiving yards for just the second time this year. The tight end's 36 offensive snaps led his position for Denver, ranking ahead of Nate Adkins (30) and Evan Engram (25) in the victory. Trautman has now caught 10 of 12 targets for 92 yards and a touchdown over the team's last six contests after recording just two passes for 10 yards over the team's first seven games of the season.",
+    "published": "Mon Dec 14 19:00:42 PST 2026",
+    "injuries": [],
+    "practice_status": null,
+    "has_raw_news": true,
+    "_cached_at": 1797788221.75459
   }
 }

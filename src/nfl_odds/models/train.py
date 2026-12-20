@@ -11,9 +11,13 @@ class PlayerPropModel:
         self.model = xgb.XGBRegressor(
             objective='reg:quantileerror',
             quantile_alpha=self.quantiles,
-            n_estimators=100,
-            learning_rate=0.05,
+            n_estimators=220,
+            learning_rate=0.03,
             max_depth=4,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            min_child_weight=15,
+            reg_lambda=2.0,
             random_state=42
         )
         self.features = []
@@ -30,13 +34,13 @@ class PlayerPropModel:
             elif null_counts[i] > len(df) * 0.5:
                 print(f"WARNING: Feature '{col}' tem mais de 50% de valores nulos.")
                 
-        # Drop rows with nulls in target or features while preserving sample_weights alignment
+        # Drop only rows with null target; let XGBoost handle partial feature NaNs natively
         if sample_weight is not None and len(sample_weight) == len(df):
             df = df.with_columns(pl.Series("__sample_weight__", sample_weight))
-            df_clean = df.drop_nulls(subset=features + [self.target])
+            df_clean = df.drop_nulls(subset=[self.target])
             weights_clean = df_clean["__sample_weight__"].to_numpy()
         else:
-            df_clean = df.drop_nulls(subset=features + [self.target])
+            df_clean = df.drop_nulls(subset=[self.target])
             weights_clean = None
 
         if len(df_clean) == 0:
@@ -124,7 +128,7 @@ class PlayerPropModel:
         self,
         df: pl.DataFrame,
         lines: np.ndarray,
-        distribution: str = "lognormal",
+        distribution: str = "linear",
         calibrate: bool = True,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """Calculate P(Y > line) and P(Y <= line) using parametric asymmetric Log-Normal or linear interpolation.
@@ -181,7 +185,7 @@ class PlayerPropModel:
         self,
         df: pl.DataFrame,
         lines: np.ndarray,
-        distribution: str = "lognormal",
+        distribution: str = "linear",
         calibrate: bool = True,
         side: str = "over",
     ) -> np.ndarray:
