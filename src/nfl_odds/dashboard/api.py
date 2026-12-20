@@ -1047,6 +1047,355 @@ def get_game_boxscore(game_id: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erro ao carregar box score: {e}")
 
+
+def _compute_elapsed_minutes(status: str, period: Optional[int], clock: Optional[str], status_detail: Optional[str]) -> float:
+    if status == "finished":
+        return 60.0
+    if status != "in_progress":
+        return 0.0
+    detail = (status_detail or "").lower()
+    if "halftime" in detail:
+        return 30.0
+    p = int(period or 1)
+    if "end of" in detail:
+        return min(60.0, float(p * 15))
+    rem_min = 15.0
+    if clock and ":" in str(clock):
+        try:
+            parts = str(clock).split(":")
+            rem_min = int(parts[0]) + int(parts[1]) / 60.0
+        except Exception:
+            rem_min = 7.5
+    elapsed = (max(1, p) - 1) * 15.0 + max(0.0, 15.0 - rem_min)
+    return min(60.0, max(0.0, elapsed))
+
+
+@app.get("/api/live-tracker")
+def get_live_tracker(
+    portfolio_type: str = "safe",
+    week: Optional[int] = None,
+    season: int = 2026,
+    force: bool = False,
+    response: Response = None,
+):
+    """
+    Painel de Análise em Tempo Real: cruza as apostas da carteira com placares
+    e boxscores ao vivo da ESPN (com atualização paralela sob demanda via force=true).
+    """
+    if response:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+
+    from concurrent.futures import ThreadPoolExecutor
+    from nfl_odds.data.live_stats import (
+        fetch_espn_scoreboard,
+        fetch_espn_game_boxscore,
+        match_player_in_stats,
+        clean_team_code,
+    )
+
+    db = SessionLocal()
+    try:
+        q_base = db.query(Bet).filter(Bet.season == season)
+        if portfolio_type and portfolio_type != "all":
+            q_base = q_base.filter(Bet.portfolio_type == portfolio_type)
+
+        if week is None:
+            latest_bet = q_base.order_by(Bet.week.desc()).first()
+            target_week = int(latest_bet.week) if latest_bet and latest_bet.week else get_current_nfl_week(season)
+        else:
+            target_week = int(week)
+
+        bets = q_base.filter(Bet.week == target_week).order_by(Bet.ev_percent.desc()).all()
+        available_weeks = sorted(
+            {
+                int(r[0])
+                for r in db.query(Bet.week).filter(Bet.season == season).distinct().all()
+                if r[0] is not None
+            },
+            reverse=True,
+        )
+    finally:
+        db.close()
+
+    # 1. Placar ao vivo da ESPN
+    espn_games = fetch_espn_scoreboard(season=season, week=target_week, force=force)
+    games_by_id = {g["game_id"]: g for g in espn_games if g.get("game_id")}
+    games_by_team = {}
+    for g in espn_games:
+        if g.get("home_team"):
+            games_by_team[g["home_team"]] = g
+        if g.get("away_team"):
+            games_by_team[g["away_team"]] = g
+
+    # 2. Buscar boxscores ao vivo em paralelo para jogos em andamento ou finalizados
+    bet_game_ids = set()
+    for b in bets:
+        if b.game_id and b.game_id in games_by_id:
+            bet_game_ids.add(b.game_id)
+        else:
+            t_clean = clean_team_code(b.team)
+            if t_clean in games_by_team:
+                bet_game_ids.add(games_by_team[t_clean]["game_id"])
+
+    active_events = [
+        g for g in espn_games
+        if g.get("event_id") and g.get("status") in ("in_progress", "finished")
+        and (not bet_game_ids or g["game_id"] in bet_game_ids)
+    ]
+
+    all_live_players: List[dict] = []
+    if active_events:
+        def _load_box(g_item):
+            bdata = fetch_espn_game_boxscore(g_item["event_id"], force=force)
+            if not bdata or not bdata.get("athletes"):
+                return []
+            enriched = []
+            for a in bdata["athletes"]:
+                a_copy = dict(a)
+                a_copy["game_id"] = g_item["game_id"]
+                a_copy["week"] = target_week
+                a_copy["season"] = season
+                enriched.append(a_copy)
+            return enriched
+
+        with ThreadPoolExecutor(max_workers=min(8, len(active_events))) as pool:
+            for chunk in pool.map(_load_box, active_events):
+                all_live_players.extend(chunk)
+
+    # 3. Avaliar cada aposta em tempo real
+    market_field_map = {
+        "passing_yards": "passing_yards",
+        "rushing_yards": "rushing_yards",
+        "receiving_yards": "receiving_yards",
+    }
+
+    enriched_bets = []
+    bets_count_per_game: dict[str, int] = {}
+
+    cashed_or_won = 0
+    on_track = 0
+    at_risk = 0
+    busted_or_lost = 0
+    pushes = 0
+    upcoming = 0
+    locked_pnl = 0.0
+    projected_pnl = 0.0
+    total_staked = 0.0
+
+    for b in bets:
+        t_clean = clean_team_code(b.team)
+        g_info = games_by_id.get(b.game_id) if b.game_id else None
+        if g_info is None and t_clean:
+            g_info = games_by_team.get(t_clean)
+
+        gid = g_info["game_id"] if g_info else (b.game_id or "")
+        if gid:
+            bets_count_per_game[gid] = bets_count_per_game.get(gid, 0) + 1
+
+        game_status = g_info.get("status", "scheduled") if g_info else "scheduled"
+        period = g_info.get("period") if g_info else None
+        clock = g_info.get("clock") if g_info else None
+        status_detail = g_info.get("status_detail") if g_info else "Scheduled"
+        elapsed_min = _compute_elapsed_minutes(game_status, period, clock, status_detail)
+
+        field = market_field_map.get(b.market, "receiving_yards")
+        side_l = (b.side or "over").lower()
+        line_val = float(b.line or 0.0)
+        odds_val = float(b.odds or 1.80)
+        units_val = float(b.units or 1.0)
+        total_staked += units_val
+
+        matched = None
+        if game_status in ("in_progress", "finished") and all_live_players:
+            matched = match_player_in_stats(b.player_name, t_clean, all_live_players, week=target_week)
+
+        current_val: Optional[float] = None
+        stat_detail = ""
+        headshot_url = None
+        if matched is not None:
+            current_val = float(matched.get(field, 0.0) or 0.0)
+            headshot_url = matched.get("headshot_url")
+            if b.market == "passing_yards":
+                stat_detail = f"{matched.get('completions', 0)}/{matched.get('attempts', 0)} passes"
+            elif b.market == "rushing_yards":
+                stat_detail = f"{matched.get('carries', 0)} corridas"
+            elif b.market == "receiving_yards":
+                stat_detail = f"{matched.get('receptions', 0)} rec / {matched.get('targets', 0)} alvos"
+        elif game_status == "finished" and b.actual_value is not None:
+            current_val = float(b.actual_value)
+        elif game_status in ("in_progress", "finished"):
+            current_val = 0.0
+            stat_detail = "Sem stats registradas"
+
+        progress_pct = round(min(150.0, (current_val / line_val) * 100.0), 1) if (current_val is not None and line_val > 0) else 0.0
+        remaining_yards = round(line_val - current_val, 1) if current_val is not None else round(line_val, 1)
+        projected_final = (
+            round(current_val * (60.0 / elapsed_min), 1)
+            if (game_status == "in_progress" and current_val is not None and elapsed_min >= 5.0)
+            else (current_val if game_status == "finished" else None)
+        )
+
+        win_profit = round((odds_val - 1.0) * units_val, 2)
+        loss_profit = round(-units_val, 2)
+
+        live_status = "upcoming"
+        live_pnl = 0.0
+
+        if game_status == "finished":
+            if current_val is not None:
+                if abs(current_val - line_val) < 1e-6:
+                    live_status = "push"
+                    pushes += 1
+                elif (side_l == "over" and current_val > line_val) or (side_l == "under" and current_val < line_val):
+                    live_status = "won"
+                    live_pnl = win_profit
+                    cashed_or_won += 1
+                    locked_pnl += win_profit
+                    projected_pnl += win_profit
+                else:
+                    live_status = "lost"
+                    live_pnl = loss_profit
+                    busted_or_lost += 1
+                    locked_pnl += loss_profit
+                    projected_pnl += loss_profit
+        elif game_status == "in_progress":
+            cv = current_val or 0.0
+            if side_l == "over":
+                if cv > line_val:
+                    live_status = "cashed"
+                    live_pnl = win_profit
+                    cashed_or_won += 1
+                    locked_pnl += win_profit
+                    projected_pnl += win_profit
+                elif (projected_final is not None and projected_final >= line_val) or progress_pct >= (elapsed_min / 60.0 * 100.0):
+                    live_status = "on_track"
+                    live_pnl = win_profit
+                    on_track += 1
+                    projected_pnl += win_profit
+                else:
+                    live_status = "at_risk"
+                    live_pnl = loss_profit
+                    at_risk += 1
+                    projected_pnl += loss_profit
+            else:  # under
+                if cv > line_val:
+                    live_status = "busted"
+                    live_pnl = loss_profit
+                    busted_or_lost += 1
+                    locked_pnl += loss_profit
+                    projected_pnl += loss_profit
+                elif progress_pct >= 80.0 or (projected_final is not None and projected_final > line_val * 1.05):
+                    live_status = "at_risk"
+                    live_pnl = loss_profit
+                    at_risk += 1
+                    projected_pnl += loss_profit
+                else:
+                    live_status = "on_track"
+                    live_pnl = win_profit
+                    on_track += 1
+                    projected_pnl += win_profit
+        else:
+            upcoming += 1
+
+        enriched_bets.append({
+            "id": b.id,
+            "game_id": gid,
+            "player_name": b.player_name,
+            "player_display_name": matched.get("player_display_name") if matched else b.player_name,
+            "headshot_url": headshot_url,
+            "team": t_clean,
+            "opponent": clean_team_code(b.opponent),
+            "market": b.market,
+            "side": side_l,
+            "line": line_val,
+            "odds": odds_val,
+            "units": units_val,
+            "ev_percent": round(float(b.ev_percent or 0.0), 2),
+            "model_probability": round(float(b.model_probability or 0.0) * 100.0, 1),
+            "portfolio_type": b.portfolio_type,
+            "db_result": b.result,
+            "game_status": game_status,
+            "home_team": g_info.get("home_team") if g_info else None,
+            "away_team": g_info.get("away_team") if g_info else None,
+            "home_score": g_info.get("home_score") if g_info else None,
+            "away_score": g_info.get("away_score") if g_info else None,
+            "period": period,
+            "clock": clock,
+            "status_detail": status_detail,
+            "elapsed_minutes": round(elapsed_min, 1),
+            "current_value": current_val,
+            "stat_detail": stat_detail,
+            "progress_pct": progress_pct,
+            "remaining_yards": remaining_yards,
+            "projected_final": projected_final,
+            "live_status": live_status,
+            "live_pnl_units": live_pnl,
+            "win_profit_units": win_profit,
+        })
+
+    # Ordenação inteligente: ao vivo primeiro (at_risk / on_track / cashed / busted), depois finalizados, depois agendados
+    status_rank = {
+        "at_risk": 0,
+        "on_track": 1,
+        "cashed": 2,
+        "busted": 3,
+        "won": 4,
+        "lost": 5,
+        "push": 6,
+        "upcoming": 7,
+    }
+    enriched_bets.sort(key=lambda x: (status_rank.get(x["live_status"], 9), -x["ev_percent"]))
+
+    games_summary = []
+    for g in espn_games:
+        gid = g["game_id"]
+        games_summary.append({
+            "game_id": gid,
+            "away_team": g.get("away_team"),
+            "home_team": g.get("home_team"),
+            "away_score": g.get("away_score"),
+            "home_score": g.get("home_score"),
+            "status": g.get("status"),
+            "status_detail": g.get("status_detail"),
+            "period": g.get("period"),
+            "clock": g.get("clock"),
+            "bets_count": bets_count_per_game.get(gid, 0),
+        })
+    game_order = {"in_progress": 0, "finished": 1, "scheduled": 2}
+    games_summary.sort(key=lambda g: (game_order.get(g["status"], 3), -g["bets_count"], g["game_id"]))
+
+    decided_count = cashed_or_won + busted_or_lost
+    live_win_rate = round((cashed_or_won / decided_count) * 100.0, 1) if decided_count > 0 else 0.0
+
+    return {
+        "synced_at": datetime.now().isoformat(),
+        "season": season,
+        "week": target_week,
+        "portfolio_type": portfolio_type,
+        "available_weeks": available_weeks,
+        "summary": {
+            "total_bets": len(enriched_bets),
+            "live_games_count": sum(1 for g in espn_games if g.get("status") == "in_progress"),
+            "finished_games_count": sum(1 for g in espn_games if g.get("status") == "finished"),
+            "scheduled_games_count": sum(1 for g in espn_games if g.get("status") == "scheduled"),
+            "cashed_or_won": cashed_or_won,
+            "on_track": on_track,
+            "at_risk": at_risk,
+            "busted_or_lost": busted_or_lost,
+            "pushes": pushes,
+            "upcoming": upcoming,
+            "decided_count": decided_count,
+            "live_win_rate_percent": live_win_rate,
+            "locked_pnl_units": round(locked_pnl, 2),
+            "projected_pnl_units": round(projected_pnl, 2),
+            "total_staked_units": round(total_staked, 2),
+        },
+        "games": games_summary,
+        "bets": enriched_bets,
+    }
+
 @app.get("/api/live-bets")
 @app.get("/api/bets")
 def get_live_bets(response: Response = None):

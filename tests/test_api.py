@@ -145,3 +145,64 @@ def test_render_run_pipeline_safeguard(client, monkeypatch):
     assert res.status_code == 400
     assert "512MB" in res.json()["detail"]
 
+
+def test_live_tracker_endpoint(client, monkeypatch):
+    from nfl_odds.data import live_stats
+
+    sample_games = [
+        {
+            "game_id": "2026_15_ATL_WAS",
+            "season": 2026,
+            "week": 15,
+            "event_id": "evt_test_1",
+            "name": "Atlanta Falcons at Washington Commanders",
+            "home_team": "WAS",
+            "away_team": "ATL",
+            "home_score": 7,
+            "away_score": 0,
+            "status": "in_progress",
+            "completed": False,
+            "status_detail": "Halftime",
+            "period": 2,
+            "clock": "0:00",
+        }
+    ]
+    sample_box = {
+        "event_id": "evt_test_1",
+        "athletes": [
+            {
+                "player_id": "123",
+                "player_name": "B.Robinson",
+                "player_display_name": "Bijan Robinson",
+                "headshot_url": None,
+                "position": "RB",
+                "team": "ATL",
+                "passing_yards": 0.0,
+                "rushing_yards": 35.0,
+                "receiving_yards": 28.0,
+                "attempts": 0,
+                "completions": 0,
+                "carries": 9,
+                "receptions": 2,
+                "targets": 2,
+                "passing_tds": 0,
+                "rushing_tds": 0,
+                "receiving_tds": 0,
+            }
+        ],
+    }
+
+    monkeypatch.setattr(live_stats, "fetch_espn_scoreboard", lambda season=2026, week=1, force=False: sample_games)
+    monkeypatch.setattr(live_stats, "fetch_espn_game_boxscore", lambda event_id, force=False, ttl_seconds=20.0: sample_box)
+
+    res = client.get("/api/live-tracker?portfolio_type=safe&week=15&force=true")
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["week"] == 15
+    assert "summary" in payload
+    assert payload["summary"]["live_games_count"] == 1
+    assert isinstance(payload["bets"], list)
+    assert isinstance(payload["games"], list)
+    assert any(b["player_name"] == "B.Robinson" and b["current_value"] == 28.0 for b in payload["bets"])
+
+

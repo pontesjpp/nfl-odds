@@ -29,3 +29,225 @@ body {
   color: #ffffff;
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* ==========================================================
+   Real-Time Live Dashboard — Progress, Spinner & Table
+   ========================================================== */
+
+progress.live-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  inline-size: 100%;
+  block-size: 8px;
+  --progress-bar-radius: 9999px;
+  border-radius: var(--progress-bar-radius);
+  background: var(--progress-bar-track, #1b1915);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.5);
+}
+
+progress.live-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.live-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill, #d4af37);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s ease;
+}
+
+progress.live-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill, #d4af37);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.3s ease;
+}
+
+@property --live-arc-start {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --live-arc-end {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 158deg;
+}
+
+progress.live-spinner:indeterminate::-webkit-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.live-spinner:indeterminate::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.live-spinner:indeterminate::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.live-spinner:indeterminate {
+  --size: 16px;
+  --thickness: 2px;
+  --spinner-color: currentColor;
+  --track-color: rgb(255 255 255 / 0.18);
+  --_used-spinner-duration: 1s;
+
+  display: inline-block;
+  vertical-align: middle;
+  position: relative;
+  inline-size: var(--size);
+  block-size: var(--size);
+  border-radius: 50%;
+  appearance: none;
+  border: 0;
+  background: conic-gradient(
+      from calc(90deg + var(--live-arc-start)),
+      var(--spinner-color) calc(var(--live-arc-end) - var(--live-arc-start)),
+      transparent 0
+    )
+    var(--track-color);
+  animation: live-spinner-rotate var(--_used-spinner-duration) linear infinite;
+}
+
+@supports (background-clip: border-area) {
+  progress.live-spinner:indeterminate {
+    background-clip: border-area;
+    border: var(--thickness) solid transparent;
+    background-origin: border-box;
+  }
+}
+
+@supports not (background-clip: border-area) {
+  progress.live-spinner:indeterminate {
+    --clip-boundary: calc(100% - var(--thickness));
+    mask-image: radial-gradient(
+      farthest-side,
+      transparent var(--clip-boundary),
+      black var(--clip-boundary)
+    );
+  }
+}
+
+@media (forced-colors: active) {
+  progress.live-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.live-spinner:indeterminate {
+    --_used-spinner-duration: 6s;
+  }
+}
+
+@keyframes live-spinner-rotate {
+  to {
+    rotate: 1turn;
+  }
+}
+
+/* Responsive Semantic Table with Sticky Headers & Container Query */
+.live-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(680px, 75vh);
+  container-type: inline-size;
+  border-radius: 1rem;
+  border: 1px solid #2b261d;
+  background: #0c0c0e;
+}
+
+.live-table-wrapper:focus-visible {
+  outline: 2px solid #d4af37;
+  outline-offset: 2px;
+}
+
+.live-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.live-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: #12100c;
+}
+
+.live-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: #0c0c0e;
+  text-align: left;
+  font-weight: 600;
+}
+
+.live-table tbody tr:hover th,
+.live-table tbody tr:hover td {
+  background: #14120e;
+}
+
+@container (width < 720px) {
+  .live-table,
+  .live-table thead,
+  .live-table tbody,
+  .live-table tr,
+  .live-table th,
+  .live-table td {
+    display: block;
+  }
+
+  .live-table thead {
+    display: none;
+  }
+
+  .live-table tr {
+    margin-block-end: 0.875rem;
+    border: 1px solid #2b261d;
+    border-radius: 0.75rem;
+    overflow: hidden;
+    background: #0c0c0e;
+  }
+
+  .live-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: #15130f;
+    border-bottom: 1px solid #2b261d;
+    padding: 0.75rem 1rem;
+  }
+
+  .live-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.55rem 1rem;
+    border-bottom: 1px solid #1b1915;
+    text-align: right;
+  }
+
+  .live-table td:last-child {
+    border-bottom: 0;
+  }
+
+  .live-table td::before {
+    content: attr(data-label);
+    font-family: var(--font-geist-mono), ui-monospace, monospace;
+    font-size: 0.6875rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #a1a1aa;
+    text-align: left;
+    flex-shrink: 0;
+  }
+}

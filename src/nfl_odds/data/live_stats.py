@@ -67,9 +67,16 @@ def fetch_espn_scoreboard(season: int = 2026, week: int = 1, force: bool = False
             home_team = clean_team_code(home_comp.get("team", {}).get("abbreviation"))
             away_team = clean_team_code(away_comp.get("team", {}).get("abbreviation"))
             
-            if completed or status_name == "STATUS_FINAL":
+            status_state = (status_obj.get("state") or "").lower()
+            if completed or status_name == "STATUS_FINAL" or status_state == "post":
                 status = "finished"
-            elif status_name == "STATUS_IN_PROGRESS" or "In Progress" in status_desc:
+            elif (
+                status_state == "in"
+                or status_name in ("STATUS_IN_PROGRESS", "STATUS_HALFTIME", "STATUS_END_PERIOD", "STATUS_OVERTIME")
+                or "In Progress" in status_desc
+                or "Halftime" in status_desc
+                or "End of" in status_desc
+            ):
                 status = "in_progress"
             else:
                 status = "scheduled"
@@ -111,13 +118,16 @@ def fetch_espn_scoreboard(season: int = 2026, week: int = 1, force: bool = False
 
 _boxscore_cache: Dict[str, Dict[str, Any]] = {}
 
-def fetch_espn_game_boxscore(event_id: str) -> Optional[Dict[str, Any]]:
+def fetch_espn_game_boxscore(event_id: str, force: bool = False, ttl_seconds: float = 20.0) -> Optional[Dict[str, Any]]:
     """
     Busca o Box Score detalhado de uma partida na ESPN por event_id.
     Retorna estatísticas individuais (passing, rushing, receiving) de todos os jogadores.
     """
-    if event_id in _boxscore_cache:
-        return _boxscore_cache[event_id]
+    import time
+    now_ts = time.time()
+    cached = _boxscore_cache.get(event_id)
+    if not force and cached and (now_ts - cached.get("_ts", 0.0)) < ttl_seconds:
+        return cached["data"]
 
     url = f"https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event={event_id}"
     try:
@@ -215,7 +225,7 @@ def fetch_espn_game_boxscore(event_id: str) -> Optional[Dict[str, Any]]:
         "event_id": event_id,
         "athletes": all_athletes
     }
-    _boxscore_cache[event_id] = result
+    _boxscore_cache[event_id] = {"_ts": now_ts, "data": result}
     return result
 
 def get_all_finished_game_stats(season: int = 2026, week: int = 1) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:

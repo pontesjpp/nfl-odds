@@ -3,8 +3,9 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import Image from 'next/image';
 import { PropCard, PropBet, formatStatName } from '@/components/PropCard';
+import { LiveDashboard } from '@/components/LiveDashboard';
 
-type Mode = 'schedule' | 'recommended' | 'top_picks' | 'investments' | 'calculator';
+type Mode = 'live' | 'schedule' | 'recommended' | 'top_picks' | 'investments' | 'calculator';
 type CalcMethod = 'xgboost' | 'manual';
 type MarketType = 'passing_yards' | 'rushing_yards' | 'receiving_yards';
 
@@ -80,6 +81,7 @@ interface PortfolioSummary {
 
 export default function Home() {
   const [mode, setMode] = useState<Mode>('schedule');
+  const [liveGamesCount, setLiveGamesCount] = useState<number>(0);
   const [currentWeek, setCurrentWeek] = useState<number>(4);
   const [selectedWeek, setSelectedWeek] = useState<number>(4);
   const [availableWeeks, setAvailableWeeks] = useState<number[]>(Array.from({ length: 18 }, (_, i) => i + 1));
@@ -1141,6 +1143,7 @@ export default function Home() {
   const safeCount = liveBets.filter(b => b.ev_percent >= 1.0 && b.ev_percent <= 5.0 && b.market !== 'passing_yards').length;
 
   const navTabs: { id: Mode; label: string; badge?: string }[] = [
+    { id: 'live', label: 'Tempo Real', badge: liveGamesCount > 0 ? `${liveGamesCount} Ao Vivo` : 'Live' },
     { id: 'schedule', label: 'Agenda & Todas as Props' },
     { id: 'recommended', label: 'Recomendações Seguras', badge: safeCount > 0 ? `${safeCount} Oportunidades` : undefined },
     { id: 'top_picks', label: 'Highest EVs (Risk)' },
@@ -1196,10 +1199,15 @@ export default function Home() {
               CALIPER ENGINE
             </span>
           </div>
-          <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-[#10B981]/10 border border-[#10B981]/40 text-[#10B981] font-mono text-[11px] tracking-wider font-bold shadow-[0_0_12px_rgba(16,185,129,0.2)]">
-            <span className="w-2 h-2 rounded-full bg-[#10B981]"></span>
+          <button
+            type="button"
+            onClick={() => setMode('live')}
+            className="flex items-center gap-2 px-3 py-1 rounded-full bg-[#10B981]/10 hover:bg-[#10B981]/20 border border-[#10B981]/40 text-[#10B981] font-mono text-[11px] tracking-wider font-bold shadow-[0_0_12px_rgba(16,185,129,0.2)] transition-all cursor-pointer"
+            title="Abrir Dashboard em Tempo Real"
+          >
+            <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse"></span>
             +EV LIVE
-          </div>
+          </button>
 
           {isAdmin ? (
             <div className="flex items-center gap-1.5 bg-[#D4AF37]/10 border border-[#D4AF37]/40 rounded-full pl-3 pr-1.5 py-1">
@@ -1241,7 +1249,9 @@ export default function Home() {
             </span>
           </div>
           <h1 className="text-3xl sm:text-4xl md:text-6xl font-extrabold uppercase tracking-[0.16em] mb-4 text-[#FFFFFF]">
-            {mode === 'investments'
+            {mode === 'live'
+              ? 'ANÁLISE EM TEMPO REAL'
+              : mode === 'investments'
               ? 'CARTEIRA DE INVESTIMENTOS'
               : mode === 'calculator' 
               ? 'CALCULADORA DE EV & KELLY' 
@@ -1252,7 +1262,9 @@ export default function Home() {
                   : 'AGENDA & TODAS AS PROPS'}
           </h1>
           <span className="font-mono text-xs md:text-sm tracking-[0.2em] uppercase text-[#C5A880]/80 max-w-3xl leading-relaxed">
-            {mode === 'investments'
+            {mode === 'live'
+              ? 'PLACARES AO VIVO, PROGRESSO DE JARDAS, RITMO PROJETADO & P&L EM TEMPO REAL'
+              : mode === 'investments'
               ? 'GESTÃO DE UNIDADES FIXAS (1.0 U), CONFERÊNCIA PÓS-JOGO & AUDITORIA DE ROI'
               : mode === 'calculator' 
               ? 'SIMULADOR PREDITIVO XGBOOST & CRITÉRIO DE GESTÃO DE BANCA' 
@@ -1362,6 +1374,25 @@ export default function Home() {
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* 0. REAL-TIME LIVE ANALYSIS DASHBOARD */}
+          {mode === 'live' && (
+            <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <LiveDashboard
+                initialWeek={currentWeek}
+                isAdmin={isAdmin}
+                onLiveCountChange={setLiveGamesCount}
+                onSettleRequested={async (pType) => {
+                  const res = await authFetch(`/api/portfolio/settle?portfolio_type=${encodeURIComponent(pType)}`, {
+                    method: 'POST',
+                  });
+                  if (res.ok) {
+                    await fetchPortfolio(pType as 'safe' | 'safe_flat' | 'high_risk' | 'all_props');
+                  }
+                }}
+              />
             </div>
           )}
 
