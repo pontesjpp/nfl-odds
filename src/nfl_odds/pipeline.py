@@ -35,21 +35,32 @@ def run_pipeline(live=False, week=4):
 
     if week > 1 and 2026 in years_to_load:
         df_2026 = df_stats.filter(pl.col("season") == 2026)
-        if len(df_2026) > 0 and df_2026["week"].max() < week:
-            latest_active = df_2026.sort(["player_id", "week"]).group_by("player_id").last()
-            w_placeholder = latest_active.with_columns([
-                pl.lit(week).alias("week"),
-                pl.lit(None).alias("game_id")
-            ])
-            stat_cols = [
-                "passing_yards", "attempts", "completions", "rushing_yards", "carries", 
-                "receiving_yards", "receptions", "targets", "receiving_yards_after_catch", 
-                "passing_epa", "passing_cpoe", "sacks_suffered", "passing_air_yards", 
-                "wopr", "target_share", "air_yards_share", "receiving_air_yards"
-            ]
-            null_exprs = [pl.lit(None).cast(latest_active[c].dtype).alias(c) for c in stat_cols if c in latest_active.columns]
-            w_placeholder = w_placeholder.with_columns(null_exprs)
-            df_stats = pl.concat([df_stats, w_placeholder], how="diagonal_relaxed")
+        if len(df_2026) > 0:
+            players_with_week = set(
+                df_2026.filter(pl.col("week") == week)["player_id"].drop_nulls().to_list()
+            )
+            latest_active = (
+                df_2026.filter(pl.col("week") < week)
+                .sort(["player_id", "week"])
+                .group_by("player_id")
+                .last()
+            )
+            if players_with_week:
+                latest_active = latest_active.filter(~pl.col("player_id").is_in(list(players_with_week)))
+            if len(latest_active) > 0:
+                w_placeholder = latest_active.with_columns([
+                    pl.lit(week).alias("week"),
+                    pl.lit(None).alias("game_id")
+                ])
+                stat_cols = [
+                    "passing_yards", "attempts", "completions", "rushing_yards", "carries", 
+                    "receiving_yards", "receptions", "targets", "receiving_yards_after_catch", 
+                    "passing_epa", "passing_cpoe", "sacks_suffered", "passing_air_yards", 
+                    "wopr", "target_share", "air_yards_share", "receiving_air_yards"
+                ]
+                null_exprs = [pl.lit(None).cast(latest_active[c].dtype).alias(c) for c in stat_cols if c in latest_active.columns]
+                w_placeholder = w_placeholder.with_columns(null_exprs)
+                df_stats = pl.concat([df_stats, w_placeholder], how="diagonal_relaxed")
     
     print("2. Building Features...")
     df_features = build_player_features(
@@ -184,26 +195,81 @@ def run_pipeline(live=False, week=4):
             print(f"      No odds found for {market}")
             continue
             
-        train_df = df_features.filter(pl.col("season") != latest_season).filter(pl.col("position").is_in(config["positions"]))
-        test_df = df_test_base.filter(pl.col("position").is_in(config["positions"]))
-        
-        # Apply time-decay sample weights: 2025: 1.0, 2024: 0.90, 2023: 0.80, 2022: 0.70
         import numpy as np
+        from nfl_odds.models.calibration import ProbabilityCalibrator
+
+        pre_season_train = df_features.filter(pl.col("season") < latest_season).filter(pl.col("position").is_in(config["positions"]))
+        oos_current_season = df_features.filter(
+            (pl.col("season") == latest_season) & (pl.col("week") < week) & pl.col(market).is_not_null()
+        ).filter(pl.col("position").is_in(config["positions"]))
+
+        # Fit strictly out-of-sample dual-side calibrator on completed current-season weeks when enough data exists
+        cal_path = f"data/{market}_calibrator.joblib"
+        calibrator = None
+        if len(oos_current_season) >= 200 and len(pre_season_train) > 0:
+            pre_seasons = pre_season_train.select("season").to_series().to_numpy()
+            pre_weights = np.where(
+                pre_seasons == 2025, 1.0,
+                np.where(pre_seasons == 2024, 0.90,
+                         np.where(pre_seasons == 2023, 0.80, 0.70))
+            )
+            cal_model = PlayerPropModel(target=market)
+            cal_model.fit(pre_season_train, config["features"], sample_weight=pre_weights)
+
+            min_line = 20.0 if market == "passing_yards" else 5.0
+            line_col = f"{market}_avg_5"
+            sub_cal = oos_current_season.drop_nulls(subset=config["features"] + [market])
+            if line_col in sub_cal.columns:
+                sub_cal = sub_cal.filter(pl.col(line_col) > min_line)
+                base_lines = sub_cal[line_col].to_numpy()
+            else:
+                preds = cal_model.predict_distribution(sub_cal)
+                base_lines = preds[:, len(cal_model.quantiles) // 2]
+
+            if len(sub_cal) >= 100:
+                p_o_all, y_o_all, p_u_all, y_u_all = [], [], [], []
+                for mult in [0.85, 0.95, 1.0, 1.05, 1.15]:
+                    cal_lines = np.round(base_lines * mult * 2) / 2.0
+                    raw_po, raw_pu = cal_model.probability_both_sides(sub_cal, cal_lines, distribution="lognormal", calibrate=False)
+                    act_o = (sub_cal[market].to_numpy() > cal_lines).astype(float)
+                    p_o_all.extend(raw_po)
+                    y_o_all.extend(act_o)
+                    p_u_all.extend(raw_pu)
+                    y_u_all.extend(1.0 - act_o)
+
+                calibrator = ProbabilityCalibrator(method="platt", C=0.5, max_slope=1.0)
+                calibrator.fit_sides(p_o_all, y_o_all, p_u_all, y_u_all)
+                calibrator.save(cal_path)
+                print(
+                    f"      Calibrated {market} OOS on {len(sub_cal)} 2026 rows ({len(p_o_all)} evals) | "
+                    f"OVER(w={calibrator.over_calibrator.slope_:.3f}, b={calibrator.over_calibrator.intercept_:.3f}) "
+                    f"UNDER(w={calibrator.under_calibrator.slope_:.3f}, b={calibrator.under_calibrator.intercept_:.3f})"
+                )
+
+        if calibrator is None and os.path.exists(cal_path):
+            calibrator = ProbabilityCalibrator.load(cal_path)
+
+        # Train final production model including completed current-season weeks (1..week-1)
+        train_df = df_features.filter(
+            (pl.col("season") < latest_season) |
+            ((pl.col("season") == latest_season) & (pl.col("week") < week) & pl.col(market).is_not_null())
+        ).filter(pl.col("position").is_in(config["positions"]))
+        test_df = df_test_base.filter(pl.col("position").is_in(config["positions"]))
+
+        # Apply time-decay sample weights: 2026: 1.0, 2025: 0.90, 2024: 0.80, 2023: 0.70, 2022: 0.60
         train_seasons = train_df.select("season").to_series().to_numpy()
         sample_weights = np.where(
-            train_seasons == 2025, 1.0,
-            np.where(train_seasons == 2024, 0.90,
-                     np.where(train_seasons == 2023, 0.80, 0.70))
+            train_seasons == latest_season, 1.0,
+            np.where(train_seasons == 2025, 0.90,
+                     np.where(train_seasons == 2024, 0.80,
+                              np.where(train_seasons == 2023, 0.70, 0.60)))
         )
-        
+
         model = PlayerPropModel(target=market)
         model.fit(train_df, config["features"], sample_weight=sample_weights)
 
-        # Attach persisted market calibrator if available
-        cal_path = f"data/{market}_calibrator.joblib"
-        if os.path.exists(cal_path):
-            from nfl_odds.models.calibration import ProbabilityCalibrator
-            model.calibrator = ProbabilityCalibrator.load(cal_path)
+        if calibrator is not None:
+            model.calibrator = calibrator
         
         model.save(f"data/{market}_model_tmp.joblib")
         os.replace(f"data/{market}_model_tmp.joblib", f"data/{market}_model.joblib")

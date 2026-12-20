@@ -1121,7 +1121,9 @@ def get_locked_games_and_teams(season: int = 2026):
         
     locked_game_ids = set()
     locked_team_weeks = set()
-    now = datetime.now()
+    from zoneinfo import ZoneInfo
+    et_tz = ZoneInfo("America/New_York")
+    now_et = datetime.now(et_tz)
 
     # 1. ESPN Scoreboard (Tempo Real para semana ativa e recentes)
     try:
@@ -1160,12 +1162,12 @@ def get_locked_games_and_teams(season: int = 2026):
             # 1. Jogo concluído com placar oficial
             if status in ("finished", "in_progress") or (status != "scheduled" and h_score is not None and a_score is not None):
                 is_locked = True
-            # 2. Horário do kickoff já passou
+            # 2. Horário do kickoff já passou (gametime do nflreadpy está em America/New_York)
             elif gameday:
                 time_str = gametime if gametime else "00:00"
                 try:
-                    kickoff_dt = datetime.strptime(f"{gameday} {time_str}", "%Y-%m-%d %H:%M")
-                    if now >= kickoff_dt:
+                    kickoff_dt = datetime.strptime(f"{gameday} {time_str}", "%Y-%m-%d %H:%M").replace(tzinfo=et_tz)
+                    if now_et >= kickoff_dt:
                         is_locked = True
                 except Exception:
                     pass

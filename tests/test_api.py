@@ -99,7 +99,7 @@ def test_live_bets(client):
     bets = response.json()
     assert isinstance(bets, list)
     assert len(bets) > 0
-    assert any(b.get("week") in (3, 4, 5, 6) for b in bets)
+    assert any(isinstance(b.get("week"), int) and 1 <= b.get("week") <= 22 for b in bets)
 
 def test_bets_alias(client):
     response = client.get("/api/bets")
