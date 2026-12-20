@@ -192,7 +192,7 @@ export function LiveDashboard({
   onLiveCountChange,
 }: LiveDashboardProps) {
   const [portfolioType, setPortfolioType] = useState<PortfolioOption>('safe');
-  const [selectedWeek, setSelectedWeek] = useState<number | null>(initialWeek ?? null);
+  const [selectedWeek, setSelectedWeek] = useState<number | null>(null);
   const [selectedGameId, setSelectedGameId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -349,6 +349,8 @@ export function LiveDashboard({
               <label className="inline-flex items-center gap-2 ml-1">
                 <span className="sr-only">Selecionar semana</span>
                 <select
+                  id="live-week-select"
+                  name="liveWeek"
                   value={selectedWeek ?? data.week}
                   onChange={(e) => {
                     setSelectedGameId('all');
@@ -691,6 +693,8 @@ export function LiveDashboard({
         <label className="relative w-full sm:w-64">
           <span className="sr-only">Buscar jogador ou time</span>
           <input
+            id="live-player-search"
+            name="livePlayerSearch"
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
