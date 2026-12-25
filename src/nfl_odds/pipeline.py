@@ -12,7 +12,53 @@ from nfl_odds.features.patch_week1 import patch_week1_teams
 from nfl_odds.models.train import PlayerPropModel, split_temporal
 from nfl_odds.betting.ev_calc import analyze_opportunities
 
-def run_pipeline(live=False, week=4):
+def _load_bookmaker_odds(parquet_path: str, links_path: str) -> pl.DataFrame:
+    if not os.path.exists(parquet_path):
+        return pl.DataFrame()
+    df_part = pl.read_parquet(parquet_path)
+    if os.path.exists(links_path) and "match_url" in df_part.columns:
+        with open(links_path, "r") as f:
+            active_links = [
+                line.strip().rstrip("/")
+                for line in f
+                if line.strip() and not line.strip().startswith("#")
+            ]
+        if active_links:
+            df_part = df_part.filter(
+                pl.col("match_url").str.strip_chars().str.strip_chars_end("/").is_in(active_links)
+            )
+    return df_part
+
+
+def load_live_odds(bookmaker: str = "betclic") -> pl.DataFrame:
+    """Loads live scraped odds from Betclic, Bet365 França, or both (keeping best odds per line)."""
+    sources = []
+    if bookmaker in ("betclic", "all"):
+        df_bc = _load_bookmaker_odds("data/betclic_parsed_odds.parquet", "data/links.txt")
+        if len(df_bc) > 0:
+            sources.append(df_bc)
+    if bookmaker in ("bet365", "all"):
+        df_b365 = _load_bookmaker_odds("data/bet365_parsed_odds.parquet", "data/bet365_links.txt")
+        if len(df_b365) > 0:
+            sources.append(df_b365)
+
+    if not sources:
+        raise FileNotFoundError(
+            f"Nenhum arquivo de odds encontrado para bookmaker='{bookmaker}'. "
+            f"Execute o scraper primeiro (ex: python scripts/run_scraper.py --bookmaker {bookmaker if bookmaker != 'all' else 'bet365'})."
+        )
+
+    df_odds = pl.concat(sources, how="diagonal_relaxed") if len(sources) > 1 else sources[0]
+    if bookmaker == "all" and len(sources) > 1:
+        # Mantém a melhor odd por jogador/mercado/lado/linha entre as casas
+        df_odds = (
+            df_odds.sort("odds", descending=True)
+            .unique(subset=["player_name", "market", "side", "line"], keep="first")
+        )
+    return df_odds
+
+
+def run_pipeline(live=False, week=4, bookmaker="betclic"):
     print(f"1. Collecting NFL Data (2022-2026) for Week {week}...")
     years_to_load = [2022, 2023, 2024, 2025, 2026]
     
@@ -75,18 +121,8 @@ def run_pipeline(live=False, week=4):
     df_test_base = df_features.filter(pl.col("season") == latest_season)
     
     if live:
-        print(f"-> USING REAL LINES FROM SCRAPER / PARQUET")
-        df_odds = pl.read_parquet("data/betclic_parsed_odds.parquet")
-        
-        # Filtro estrito: Se data/links.txt existir, considerar APENAS odds dos links da rodada atual
-        # Isso impede que odds residuais de rodadas anteriores (ex: times em Bye Week) entrem na semana atual
-        if os.path.exists("data/links.txt") and "match_url" in df_odds.columns:
-            with open("data/links.txt", "r") as f:
-                active_links = [line.strip().rstrip("/") for line in f if line.strip()]
-            if active_links:
-                df_odds = df_odds.filter(
-                    pl.col("match_url").str.strip_chars().str.strip_chars_end("/").is_in(active_links)
-                )
+        print(f"-> USING REAL LINES FROM SCRAPER / PARQUET (bookmaker={bookmaker})")
+        df_odds = load_live_odds(bookmaker=bookmaker)
         
         mapping_df = df_test_base.select(["player_id", "player_display_name"]).drop_nulls().unique()
         mapping_df = mapping_df.with_columns(
@@ -366,10 +402,16 @@ def run_pipeline(live=False, week=4):
 
 def main():
     parser = argparse.ArgumentParser(description="NFL Odds EV Pipeline")
-    parser.add_argument("--live", action="store_true", help="Use live/extracted Betclic odds")
+    parser.add_argument("--live", action="store_true", help="Use live/extracted sportsbook odds")
     parser.add_argument("--week", type=int, default=4, help="NFL Week number (default: 4)")
+    parser.add_argument(
+        "--bookmaker",
+        choices=["betclic", "bet365", "all"],
+        default="betclic",
+        help="Odds source: betclic (default), bet365 (Bet365 França), or all (best odds across both)."
+    )
     args = parser.parse_args()
-    run_pipeline(live=args.live, week=args.week)
+    run_pipeline(live=args.live, week=args.week, bookmaker=args.bookmaker)
 
 if __name__ == "__main__":
     main()

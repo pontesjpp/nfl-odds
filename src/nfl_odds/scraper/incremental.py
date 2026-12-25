@@ -39,14 +39,25 @@ def normalize_url(url: str) -> str:
 
 
 def extract_match_id(url: str) -> str:
-    """Extracts the Betclic match ID (e.g. m1114076329902080) from a match URL."""
+    """Extracts a stable match ID from a Betclic or Bet365 match URL."""
     cleaned = normalize_url(url)
+    # Betclic format: ...-m1114076329902080
     m = re.search(r'-(m\d+)', cleaned)
     if m:
         return m.group(1)
     m = re.search(r'(m\d{6,})', cleaned)
     if m:
         return m.group(1)
+    # Bet365 hash-route format: https://www.bet365.fr/#/AC/B12/C20426855/D19/E123456789/F19
+    if "bet365." in cleaned.lower():
+        m_b365 = re.search(r'/(E\d{6,})', cleaned, re.IGNORECASE)
+        if m_b365:
+            return f"b365_{m_b365.group(1).upper()}"
+        m_hash = re.search(r'#/(.*)', cleaned)
+        if m_hash:
+            slug = re.sub(r'[^A-Za-z0-9_-]+', '_', m_hash.group(1)).strip('_')
+            if slug:
+                return f"b365_{slug[:48]}"
     return cleaned.split("/")[-1]
 
 
