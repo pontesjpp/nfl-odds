@@ -44,23 +44,43 @@ def load_pfr_rush(years: List[int]) -> pl.DataFrame:
         return pl.from_pandas(df)
     return df
 
+def _normalize_datetimes(df: pl.DataFrame) -> pl.DataFrame:
+    """Strip timezones from Datetime columns so multi-year concats succeed."""
+    tz_cols = [
+        c for c, dt in df.schema.items()
+        if isinstance(dt, pl.Datetime) and dt.time_zone is not None
+    ]
+    if not tz_cols:
+        return df
+    return df.with_columns([pl.col(c).dt.replace_time_zone(None) for c in tz_cols])
+
+
+def _load_with_tz_fallback(loader_fn, years: List[int]) -> pl.DataFrame:
+    try:
+        df = loader_fn(years)
+        return pl.from_pandas(df) if isinstance(df, pd.DataFrame) else df
+    except pl.exceptions.SchemaError:
+        dfs = []
+        for y in years:
+            try:
+                part = loader_fn([y])
+                if isinstance(part, pd.DataFrame):
+                    part = pl.from_pandas(part)
+                if len(part) > 0:
+                    dfs.append(_normalize_datetimes(part))
+            except Exception as e:
+                print(f"Warning: skipping year {y} in {getattr(loader_fn, '__name__', 'loader')}: {e}")
+        return pl.concat(dfs, how="diagonal_relaxed") if dfs else pl.DataFrame()
+
+
 def load_ftn_charting(years: List[int]) -> pl.DataFrame:
-    df = nfl.load_ftn_charting(years)
-    if isinstance(df, pd.DataFrame):
-        return pl.from_pandas(df)
-    return df
+    return _load_with_tz_fallback(nfl.load_ftn_charting, years)
 
 def load_injuries(years: List[int]) -> pl.DataFrame:
-    df = nfl.load_injuries(years)
-    if isinstance(df, pd.DataFrame):
-        return pl.from_pandas(df)
-    return df
+    return _load_with_tz_fallback(nfl.load_injuries, years)
 
 def load_depth_charts(years: List[int]) -> pl.DataFrame:
-    df = nfl.load_depth_charts(years)
-    if isinstance(df, pd.DataFrame):
-        return pl.from_pandas(df)
-    return df
+    return _load_with_tz_fallback(nfl.load_depth_charts, years)
 
 def load_player_ids() -> pl.DataFrame:
     df = nfl.load_ff_playerids()
